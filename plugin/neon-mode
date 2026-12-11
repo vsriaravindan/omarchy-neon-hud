@@ -1,0 +1,380 @@
+#!/bin/bash
+# Neon mode: one switch for the whole aesthetic stack.
+#
+#   on       apply the neon theme, GTK/Nautilus accents, icon theme, Plymouth +
+#            SDDM login and the Limine bootloader palette
+#   off      put every one of those back the way it was, from the recorded
+#            snapshot taken by the first `on`
+#   status   JSON for the shell plugin
+#   toggle   flip it
+#
+# Desktop pieces need no privilege. Boot and login pieces are done in a single
+# root transaction by ./neon-root, which ~/.local/bin/sudo-dsh runs after one
+# password dialog. `on --user-only` / `off --user-only` skip that transaction,
+# so the desktop still toggles if the dialog is dismissed.
+#
+# Snapshot: ~/.local/state/sri.hud/mode.json. Root-owned originals:
+# /var/lib/neon-hud/. `on` is idempotent and only records a snapshot when it
+# has none.
+set -uo pipefail
+
+export PATH=/usr/local/bin:/usr/bin:/bin
+
+THEME_SLUG="neon-hud"
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sri.hud"
+STATE_FILE="$STATE_DIR/mode.json"
+GTK4_DIR="$HOME/.config/gtk-4.0"
+GTK3_DIR="$HOME/.config/gtk-3.0"
+GTK4_CSS="$GTK4_DIR/gtk.css"
+GTK3_CSS="$GTK3_DIR/gtk.css"
+GTK_ASSETS=(hud-texture.png hud-corner-tl.png hud-corner-tr.png hud-corner-bl.png hud-corner-br.png)
+ICON_THEME="Neon-HUD"
+ICON_DIR="$HOME/.local/share/icons/$ICON_THEME"
+SUDO_DSH="$HOME/.local/bin/sudo-dsh"
+THEME_STATE="$HOME/.local/state/omarchy/current/theme.name"
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'neon-mode: %s\n' "$*" >&2; }
+die() { warn "$*"; exit 1; }
+
+current_theme() {
+  local name=""
+  [[ -r $THEME_STATE ]] && name=$(<"$THEME_STATE")
+  printf '%s' "${name:-}"
+}
+
+theme_dir() {
+  local dir
+  dir=$(omarchy-theme-dir "$THEME_SLUG" 2>/dev/null) || true
+  [[ -n ${dir:-} ]] || dir="$HOME/.config/omarchy/themes/$THEME_SLUG"
+  printf '%s' "$dir"
+}
+
+theme_colors() {
+  awk -F= '
+    function clean(raw) {
+      gsub(/^[[:space:]]+/, "", raw); gsub(/[[:space:]]+$/, "", raw)
+      gsub(/^"/, "", raw); gsub(/".*$/, "", raw)
+      return raw
+    }
+    /^[[:space:]]*background[[:space:]]*=/ { bg = clean($2) }
+    /^[[:space:]]*foreground[[:space:]]*=/ { fg = clean($2) }
+    END { printf "%s %s", bg, fg }
+  ' "$(theme_dir)/colors.toml" 2>/dev/null
+}
+
+# One password dialog, one root transaction.
+run_root() {
+  local action=$1 dir colors bg text
+  dir=$(theme_dir)
+  [[ -f $dir/unlock.png ]] || { warn "missing $dir/unlock.png"; return 1; }
+  colors=$(theme_colors)
+  bg=${colors%% *}; text=${colors##* }
+  bg=${bg#\#}; text=${text#\#}
+  [[ -n $bg && -n $text && $bg != "$text" ]] || { warn "cannot read theme colors"; return 1; }
+  [[ -x $SUDO_DSH ]] || { warn "no privilege helper at $SUDO_DSH"; return 1; }
+  "$SUDO_DSH" bash "$PLUGIN_DIR/neon-root" "$action" "$dir" "$bg" "$text"
+}
+
+login_theme() {
+  local installed=/usr/share/sddm/themes/omarchy/logo.png dir
+  dir=$(theme_dir)
+  if [[ -r $installed && -f $dir/unlock.png ]] && cmp -s "$installed" "$dir/unlock.png" 2>/dev/null; then
+    printf '%s' "$THEME_SLUG"
+    return 0
+  fi
+  omarchy-plymouth-current 2>/dev/null | head -n1
+}
+
+# ---------------------------------------------------------------- snapshot
+
+json_get() {
+  jq -r "$1 // empty" "$STATE_FILE" 2>/dev/null
+}
+
+capture_snapshot() {
+  [[ -f $STATE_FILE ]] && return 0
+  mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+
+  local prev_theme gtk_theme icon_theme color_scheme plymouth
+  prev_theme=$(current_theme)
+  gtk_theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null | tr -d "'")
+  icon_theme=$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null | tr -d "'")
+  color_scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null | tr -d "'")
+  plymouth=$(omarchy-plymouth-current 2>/dev/null | head -n1)
+
+  local gtk4_had=false gtk3_had=false
+  [[ -f $GTK4_CSS ]] && { gtk4_had=true; cp -p "$GTK4_CSS" "$STATE_DIR/gtk4.css.bak"; }
+  [[ -f $GTK3_CSS ]] && { gtk3_had=true; cp -p "$GTK3_CSS" "$STATE_DIR/gtk3.css.bak"; }
+
+  jq -n \
+    --arg previousTheme "$prev_theme" \
+    --arg gtkTheme "$gtk_theme" \
+    --arg iconTheme "$icon_theme" \
+    --arg colorScheme "$color_scheme" \
+    --arg plymouth "$plymouth" \
+    --argjson gtk4Had "$gtk4_had" \
+    --argjson gtk3Had "$gtk3_had" \
+    '{
+      enabled: true,
+      appliedAt: (now | todate),
+      previousTheme: $previousTheme,
+      gtkTheme: $gtkTheme,
+      iconTheme: $iconTheme,
+      colorScheme: $colorScheme,
+      plymouth: $plymouth,
+      gtk4CssHad: $gtk4Had,
+      gtk3CssHad: $gtk3Had,
+      boot: "pending"
+    }' >"$STATE_FILE" || die "cannot write $STATE_FILE"
+}
+
+set_state() {
+  [[ -f $STATE_FILE ]] || return 0
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/state.XXXXXX") || return 0
+  if [[ $1 == "enabled" ]]; then
+    # Keep this a real boolean: `jq -e .enabled == true` must work.
+    jq --argjson v "$2" '.enabled = $v' "$STATE_FILE" >"$tmp" && mv "$tmp" "$STATE_FILE"
+  else
+    jq --arg k "$1" --arg v "$2" '.[$k] = $v' "$STATE_FILE" >"$tmp" && mv "$tmp" "$STATE_FILE"
+  fi
+}
+
+# ---------------------------------------------------------------- user half
+
+gtk3_css() {
+  cat <<'CSS'
+/* Neon HUD — GTK3 accents. Colour only, no layout. */
+@define-color theme_bg_color #05070f;
+@define-color theme_fg_color #d6e9ff;
+@define-color theme_base_color #070c16;
+@define-color theme_text_color #d6e9ff;
+@define-color theme_selected_bg_color #00e5ff;
+@define-color theme_selected_fg_color #04121a;
+@define-color insensitive_bg_color #0a1220;
+@define-color insensitive_fg_color #5b7396;
+@define-color borders rgba(0,229,255,0.16);
+CSS
+}
+
+install_icons() {
+  # Prefer a prebuilt copy if the plugin ships one; otherwise derive the cyan
+  # folders from the locally installed Yaru-dark so the repository never ships
+  # third-party icon artwork.
+  local src="$PLUGIN_DIR/icons/$ICON_THEME"
+  if [[ -d $src ]]; then
+    rm -rf "$ICON_DIR"
+    cp -a "$src" "$ICON_DIR" || { warn "cannot install icon theme"; return 1; }
+    chmod -R u+rwX,go+rX "$ICON_DIR" 2>/dev/null || true
+    return 0
+  fi
+
+  local yaru=/usr/share/icons/Yaru-dark
+  [[ -d $yaru ]] || { warn "Yaru-dark not installed; icon theme skipped"; return 1; }
+  command -v magick >/dev/null 2>&1 || { warn "ImageMagick (magick) missing; icon theme skipped"; return 1; }
+
+  rm -rf "$ICON_DIR"
+  mkdir -p "$ICON_DIR" || return 1
+
+  local size sdir f b
+  for size in 16x16 22x22 24x24 32x32 48x48 256x256; do
+    sdir="$yaru/$size/places"
+    [[ -d $sdir ]] || continue
+    mkdir -p "$ICON_DIR/$size/places"
+    for f in "$sdir"/*.png; do
+      b=$(basename "$f")
+      case $b in
+        folder*.png|user-home.png|user-desktop.png|inode-directory.png)
+          magick "$f" -modulate 100,112,190 "$ICON_DIR/$size/places/$b" || true
+          ;;
+        *)
+          cp "$f" "$ICON_DIR/$size/places/$b"
+          ;;
+      esac
+    done
+  done
+
+  cp "$yaru/index.theme" "$ICON_DIR/index.theme" || { warn "cannot seed icon index"; return 1; }
+  sed -i 's/^Name=.*/Name=Neon-HUD/' "$ICON_DIR/index.theme"
+  if grep -q '^Inherits=' "$ICON_DIR/index.theme"; then
+    sed -i 's/^Inherits=.*/Inherits=Yaru-dark/' "$ICON_DIR/index.theme"
+  else
+    sed -i '/^\[Icon Theme\]/a Inherits=Yaru-dark' "$ICON_DIR/index.theme"
+  fi
+  chmod -R u+rwX,go+rX "$ICON_DIR" 2>/dev/null || true
+}
+
+remove_icons() {
+  # Only ever delete a directory that is recognisably ours.
+  [[ -f $ICON_DIR/index.theme ]] || return 0
+  grep -q '^Name=Neon-HUD$' "$ICON_DIR/index.theme" 2>/dev/null || return 0
+  rm -rf "$ICON_DIR"
+}
+
+restart_file_manager() {
+  # GTK reads user CSS at process start; Nautilus has to come back to show or
+  # drop the skin. Quit only: no window is created behind the user's back.
+  if pgrep -x nautilus >/dev/null 2>&1; then
+    nautilus -q >/dev/null 2>&1 || true
+  fi
+}
+
+apply_user() {
+  local dir
+  dir=$(theme_dir)
+  [[ -f $dir/colors.toml ]] || die "theme not found: $dir"
+
+  say "theme: ${1:-$(current_theme)} -> $THEME_SLUG"
+  omarchy-theme-set "$THEME_SLUG" >/dev/null 2>&1 || die "omarchy theme set $THEME_SLUG failed"
+  # A theme applies its own icons/GTK values as it settles; let it finish so the
+  # explicit values below are the last word.
+  sleep 1.2
+
+  mkdir -p "$GTK4_DIR" "$GTK3_DIR"
+  install -m 0644 "$PLUGIN_DIR/gtk/gtk.css" "$GTK4_CSS" || die "cannot install HUD gtk.css"
+  local asset
+  for asset in "${GTK_ASSETS[@]}"; do
+    [[ -f $PLUGIN_DIR/gtk/$asset ]] && install -m 0644 "$PLUGIN_DIR/gtk/$asset" "$GTK4_DIR/$asset"
+  done
+  gtk3_css >"$GTK3_CSS"
+
+  gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita-dark' 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
+  install_icons
+  gsettings set org.gnome.desktop.interface icon-theme "$ICON_THEME" 2>/dev/null || true
+  say "icons: $ICON_THEME"
+  restart_file_manager
+}
+
+revert_user() {
+  local prev_theme gtk_theme icon_theme color_scheme
+  prev_theme=$(json_get '.previousTheme')
+  gtk_theme=$(json_get '.gtkTheme')
+  icon_theme=$(json_get '.iconTheme')
+  color_scheme=$(json_get '.colorScheme')
+
+  if [[ -n $prev_theme && $prev_theme != "$THEME_SLUG" ]]; then
+    say "theme: $THEME_SLUG -> $prev_theme"
+    omarchy-theme-set "$prev_theme" >/dev/null 2>&1 || warn "could not restore theme $prev_theme"
+    sleep 1.2
+  else
+    warn "no previous theme recorded; leaving the current theme alone"
+  fi
+
+  [[ -n $gtk_theme ]] && gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" 2>/dev/null || true
+  [[ -n $icon_theme ]] && gsettings set org.gnome.desktop.interface icon-theme "$icon_theme" 2>/dev/null || true
+  [[ -n $color_scheme ]] && gsettings set org.gnome.desktop.interface color-scheme "$color_scheme" 2>/dev/null || true
+
+  if [[ $(json_get '.gtk4CssHad') == true && -f $STATE_DIR/gtk4.css.bak ]]; then
+    cp -p "$STATE_DIR/gtk4.css.bak" "$GTK4_CSS"
+  else
+    rm -f "$GTK4_CSS"
+  fi
+  if [[ $(json_get '.gtk3CssHad') == true && -f $STATE_DIR/gtk3.css.bak ]]; then
+    cp -p "$STATE_DIR/gtk3.css.bak" "$GTK3_CSS"
+  else
+    rm -f "$GTK3_CSS"
+  fi
+
+  # Textures and corner marks are ours alone; never leave them behind.
+  local asset
+  for asset in "${GTK_ASSETS[@]}"; do
+    rm -f "$GTK4_DIR/$asset"
+  done
+
+  remove_icons
+  restart_file_manager
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_status() {
+  local enabled=false
+  [[ -f $STATE_FILE ]] && [[ $(json_get '.enabled') == true ]] && enabled=true
+  jq -n \
+    --argjson enabled "$enabled" \
+    --arg theme "$(current_theme)" \
+    --arg boot "$([[ -f $STATE_FILE ]] && json_get '.boot' || echo none)" \
+    --arg plymouth "$(login_theme)" \
+    '{enabled: $enabled, theme: $theme, boot: $boot, plymouth: $plymouth}' 
+}
+
+cmd_on() {
+  local user_only=false
+  [[ ${1:-} == "--user-only" ]] && user_only=true
+
+  if [[ -f $STATE_FILE && $(json_get '.enabled') == true ]]; then
+    say "neon mode already on"
+  else
+    capture_snapshot
+    apply_user "$(json_get '.previousTheme')"
+    set_state enabled "true"
+  fi
+
+  if $user_only; then
+    say "neon mode on (desktop only)"
+    return 0
+  fi
+
+  if [[ $(json_get '.boot') == "done" ]]; then
+    say "boot/login already neon; nothing to republish"
+  elif run_root apply; then
+    set_state boot "done"
+    say "neon mode on (desktop, login and boot)"
+  else
+    set_state boot "partial"
+    warn "desktop is neon; login/boot were left alone (password dialog dismissed?)"
+    warn "run 'neon-mode on' again, or use the switch in the HUD panel"
+    return 1
+  fi
+}
+
+cmd_off() {
+  local user_only=false
+  [[ ${1:-} == "--user-only" ]] && user_only=true
+  [[ -f $STATE_FILE ]] || { say "neon mode already off"; return 0; }
+
+  local failed=false
+  if ! $user_only; then
+    # Only ask for a password when something privileged was actually applied.
+    if [[ $(json_get '.boot') == "done" || $(json_get '.boot') == "pending-revert" ]]; then
+      run_root revert || failed=true
+    fi
+  fi
+  revert_user
+
+  if $user_only; then
+    # Boot/login are untouched and may still be neon; `boot` keeps saying so.
+    set_state enabled "false"
+    say "neon mode off (desktop only; boot/login untouched)"
+    return 0
+  fi
+
+  if $failed; then
+    set_state enabled "false"
+    set_state boot "pending-revert"
+    warn "desktop reverted, but boot/login could not be restored; run 'neon-mode off' again"
+    return 1
+  fi
+
+  rm -f "$STATE_FILE"
+  rmdir "$STATE_DIR" 2>/dev/null || true
+  say "neon mode off"
+}
+
+case "${1:-status}" in
+on) cmd_on "${2:-}" ;;
+off) cmd_off "${2:-}" ;;
+status) cmd_status ;;
+toggle)
+  if cmd_status | jq -e '.enabled == true' >/dev/null; then cmd_off; else cmd_on; fi
+  ;;
+*)
+  cat >&2 <<'USAGE'
+usage: neon-mode [on|off|status|toggle] [--user-only]
+USAGE
+  exit 2
+  ;;
+esac

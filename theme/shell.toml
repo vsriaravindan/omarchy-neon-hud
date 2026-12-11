@@ -1,0 +1,135 @@
+# Neon HUD — shell surfaces for the Omarchy shell.
+# Near-black panels with neon cyan rails and magenta alerts.
+# Colors get their alpha from the *-alpha companions (0 = invisible, 1 = opaque).
+
+[bar]
+background       = "#05070f"
+background-alpha = 0.78
+text             = "#d6e9ff"
+active           = "#ff2bd6"
+scale-with-font  = true
+size-horizontal  = 28
+size-vertical    = 30
+
+[hyprland]
+active-border            = "#00e5ff"
+active-border-foreground = "#ff2bd6"
+
+[controls]
+normal-color        = "#d6e9ff"
+normal-fill-alpha   = 0.05
+normal-border       = "#2b3d5c"
+normal-border-width = 1
+normal-border-alpha = 0.55
+
+hover-cursor-color        = "#00e5ff"
+hover-cursor-fill-alpha   = 0.10
+hover-cursor-border       = "#00e5ff"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.65
+
+focus-color        = "#00e5ff"
+focus-fill-alpha   = 0.12
+focus-border       = "#00e5ff"
+focus-border-width = 1
+focus-border-alpha = 0.75
+
+selected-color        = "#ff2bd6"
+selected-fill-alpha   = 0.16
+selected-border       = "#ff2bd6"
+selected-border-width = 1
+selected-border-alpha = 0.85
+
+pressed-fill-alpha   = 0.26
+selection-fill-alpha = 0.38
+
+[spacing]
+scale = 1.0
+scale-with-font = true
+
+[font]
+base-size = 12
+
+[popups]
+background       = "#060a14"
+background-alpha = 1.0
+text             = "#d6e9ff"
+border           = "#00e5ff"
+border-alpha     = 0.55
+border-width     = 1
+
+[tooltip]
+background       = "#05070f"
+background-alpha = 0.97
+text             = "#d6e9ff"
+border           = "#00e5ff"
+border-alpha     = 0.45
+
+[notifications]
+background       = "#060a14"
+background-alpha = 0.98
+text             = "#d6e9ff"
+border           = "#ff2bd6"
+border-alpha     = 0.65
+border-width     = 1
+countdown        = "#00e5ff"
+
+[launcher]
+background                = "#050912"
+background-alpha          = 0.95
+text                      = "#d6e9ff"
+border                    = "#00e5ff"
+border-alpha              = 0.55
+scrim                     = "#010206"
+scrim-alpha               = 0.6
+selected-background       = "#00e5ff"
+selected-background-alpha = 0.12
+selected-text             = "#00e5ff"
+selected-border           = "#00e5ff"
+selected-border-alpha     = 0.45
+
+[menu]
+background                = "#050912"
+background-alpha          = 0.97
+text                      = "#d6e9ff"
+border                    = "#00e5ff"
+border-alpha              = 0.50
+scrim                     = "#010206"
+scrim-alpha               = 0.6
+selected-background       = "#00e5ff"
+selected-background-alpha = 0.12
+selected-text             = "#00e5ff"
+selected-border           = "#00e5ff"
+selected-border-alpha     = 0.45
+
+[polkit]
+background       = "#060a14"
+background-alpha = 0.98
+text             = "#d6e9ff"
+text-error       = "#ff3b5c"
+border           = "#00e5ff"
+border-error     = "#ff3b5c"
+border-alpha     = 0.6
+scrim            = "#010206"
+scrim-alpha      = 0.6
+accent           = "#00e5ff"
+
+[lock]
+background       = "#05070f"
+background-alpha = 0.86
+text             = "#d6e9ff"
+placeholder      = "#5b7396"
+text-error       = "#ff3b5c"
+border           = "#00e5ff"
+border-active    = "#00e5ff"
+border-error     = "#ff3b5c"
+border-alpha     = 0.7
+selection        = "#00e5ff"
+selection-alpha  = 0.45
+
+[image-picker]
+text                    = "#d6e9ff"
+selected-border         = "#00e5ff"
+selected-border-alpha   = 1.0
+unselected-border       = "#d6e9ff"
+unselected-border-alpha = 0.26

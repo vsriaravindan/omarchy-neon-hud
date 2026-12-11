@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "sri.hud",
+  "name": "Neon HUD",
+  "version": "1.0.0",
+  "author": "sri",
+  "description": "Neon core-telemetry widget: CPU load, temperature, memory and disk in the bar, with a HUD console panel",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Neon HUD",
+    "description": "Live CPU load, package temperature, memory and storage. Click for the HUD console; right-click to rescan.",
+    "category": "System",
+    "allowMultiple": false
+  }
+}

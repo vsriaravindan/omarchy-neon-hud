@@ -1,0 +1,187 @@
+#!/bin/bash
+# neon-root — the privileged half of neon mode. Runs as root, invoked by
+# `sudo-dsh bash neon-root <apply|revert> <theme-dir> <bg-hex> <text-hex>`.
+#
+# apply  restage the Omarchy Plymouth splash and SDDM greeter with the neon
+#        palette + logo, and rewrite the Limine palette in /boot/limine.conf
+# revert restore every one of those files from the snapshot taken by apply
+#
+# The transformations mirror what `omarchy-plymouth-set` does when it publishes
+# a theme (same files, same sed/recolor steps). The originals are kept in
+# /var/lib/neon-hud so revert is byte-for-byte.
+set -euo pipefail
+PATH=/usr/bin:/bin
+umask 022
+
+action=${1:?usage: neon-root <apply|revert> <theme-dir> <bg-hex> <text-hex>}
+theme_dir=${2:?missing theme dir}
+bg=${3:?missing background hex}
+text=${4:?missing foreground hex}
+
+ROOT=/var/lib/neon-hud
+OMARCHY=${OMARCHY_PATH:-/usr/share/omarchy}
+PLYMOUTH_DIR=/usr/share/plymouth/themes/omarchy
+SDDM_DIR=/usr/share/sddm/themes/omarchy
+LIMINE=/boot/limine.conf
+FAILED_ACCENT=ff3b5c
+
+declare -a PLYMOUTH_FILES=(omarchy.script omarchy.plymouth logo.png bullet.png entry.png lock.png progress_bar.png progress_box.png preview-unlock.png)
+declare -a SDDM_FILES=(Main.qml metadata.desktop theme.conf logo.png bullet.png entry.png lock.png entry-failed.png lock-failed.png)
+
+fail() { printf 'neon-root: %s\n' "$*" >&2; exit 1; }
+
+[[ $bg =~ ^[0-9a-fA-F]{6}$ ]] || fail "bad background color: $bg"
+[[ $text =~ ^[0-9a-fA-F]{6}$ ]] || fail "bad text color: $text"
+[[ -d $theme_dir ]] || fail "theme dir not found: $theme_dir"
+[[ -f $theme_dir/unlock.png && ! -L $theme_dir/unlock.png ]] || fail "missing regular unlock.png in $theme_dir"
+
+backup_file() { # $1 = live file, $2 = backup dir
+  local src=$1 dir=$2
+  [[ -f $src ]] || return 0
+  mkdir -p "$dir"
+  [[ -f $dir/$(basename "$src") ]] || cp -p "$src" "$dir/$(basename "$src")"
+}
+
+copy_asset() { # $1 = source, $2 = destination
+  install -o 0 -g 0 -m 0644 -- "$1" "$2"
+}
+
+recolor() { # $1 = file, $2 = hex
+  magick "$1" -channel RGB +level-colors "#$2,#$2" "$1" || fail "cannot recolor $1"
+}
+
+rgb_component() { # $1 = hex byte
+  awk -v n="$((16#$1))" 'BEGIN { printf "%.3f", n / 255 }'
+}
+
+apply_login() {
+  mkdir -p "$ROOT/plymouth" "$ROOT/sddm" || fail "cannot create $ROOT"
+
+  # Snapshot the live files once, before anything is overwritten.
+  for f in "${PLYMOUTH_FILES[@]}"; do backup_file "$PLYMOUTH_DIR/$f" "$ROOT/plymouth"; done
+  for f in "${SDDM_FILES[@]}"; do backup_file "$SDDM_DIR/$f" "$ROOT/sddm"; done
+
+  # ---- Plymouth splash
+  for f in "${PLYMOUTH_FILES[@]}"; do
+    [[ $f == "logos/oma.png" ]] && continue
+    copy_asset "$OMARCHY/default/plymouth/$f" "$PLYMOUTH_DIR/$f" || fail "plymouth: cannot stage $f"
+  done
+  copy_asset "$theme_dir/unlock.png" "$PLYMOUTH_DIR/logo.png" || fail "plymouth: cannot install logo"
+
+  local r g b
+  r=$(rgb_component "${bg:0:2}"); g=$(rgb_component "${bg:2:2}"); b=$(rgb_component "${bg:4:2}")
+  sed -i \
+    -e "s/^Window.SetBackgroundTopColor.*/Window.SetBackgroundTopColor($r, $g, $b);/" \
+    -e "s/^Window.SetBackgroundBottomColor.*/Window.SetBackgroundBottomColor($r, $g, $b);/" \
+    "$PLYMOUTH_DIR/omarchy.script" || fail "plymouth: cannot patch colors"
+
+  for f in bullet.png entry.png lock.png progress_bar.png; do
+    recolor "$PLYMOUTH_DIR/$f" "$text"
+  done
+
+  # ---- SDDM greeter
+  for f in "${SDDM_FILES[@]}"; do
+    copy_asset "$OMARCHY/default/sddm/omarchy/$f" "$SDDM_DIR/$f" || fail "sddm: cannot stage $f"
+  done
+  copy_asset "$theme_dir/unlock.png" "$SDDM_DIR/logo.png" || fail "sddm: cannot install logo"
+
+  sed -i \
+    -e "s/#1a1b26/#$bg/g" \
+    -e "s/#ffffff/#$text/g" \
+    "$SDDM_DIR/Main.qml" || fail "sddm: cannot patch Main.qml"
+
+  for f in bullet.png entry.png lock.png; do
+    recolor "$SDDM_DIR/$f" "$text"
+  done
+  for f in entry lock; do
+    recolor "$SDDM_DIR/$f-failed.png" "$FAILED_ACCENT"
+  done
+
+  echo "login: Plymouth + SDDM restaged"
+}
+
+apply_limine() {
+  [[ -f $LIMINE ]] || { echo "bootloader: no $LIMINE, skipped"; return 0; }
+  mkdir -p "$ROOT"
+  [[ -f $ROOT/limine.conf.bak ]] || cp -p "$LIMINE" "$ROOT/limine.conf.bak" || fail "limine: backup failed"
+
+  local work newfile
+  work=$(mktemp /tmp/neon-limine.XXXXXX) || fail "limine: mktemp failed"
+  newfile=$(mktemp /tmp/neon-limine-new.XXXXXX) || fail "limine: mktemp failed"
+  trap 'rm -f "$work" "$newfile"' RETURN
+  cat "$LIMINE" >"$work"
+
+  awk '
+    BEGIN {
+      n = split("interface_branding:NEON HUD\n" \
+                "interface_branding_color:00e5ff\n" \
+                "interface_help_color:00e5ff\n" \
+                "interface_help_color_bright:00e5ff\n" \
+                "term_background:05070f\n" \
+                "backdrop:05070f\n" \
+                "term_foreground:d6e9ff\n" \
+                "term_foreground_bright:ffffff\n" \
+                "term_background_bright:0b1224\n" \
+                "term_palette:0b1224;ff3b5c;2cf2a0;ffd166;3f7bff;ff2bd6;00e5ff;d6e9ff\n" \
+                "term_palette_bright:41577a;ff6b81;7dffc4;ffe29a;7aa7ff;ff7ae4;8df9ff;eaf6ff\n",
+                lines, "\n")
+      for (i = 1; i <= n; i++) {
+        if (lines[i] == "") continue
+        split(lines[i], kv, ":")
+        wanted[kv[1]] = substr(lines[i], length(kv[1]) + 2)
+      }
+    }
+    {
+      if (match($0, /^[A-Za-z_][A-Za-z0-9_]*:/)) {
+        key = substr($0, 1, RLENGTH - 1)
+        if (key in wanted) { print key ":" wanted[key]; seen[key] = 1; next }
+      }
+      print
+    }
+    END {
+      missing = 0
+      for (k in wanted) if (!(k in seen)) { print "missing limine key: " k > "/dev/stderr"; missing = 1 }
+      if (missing) exit 3
+    }
+  ' "$work" >"$newfile" || { echo "bootloader: limine.conf did not match expected keys, left untouched" >&2; return 1; }
+
+  cp "$newfile" "$LIMINE" || fail "limine: write failed"
+  echo "bootloader: Limine palette applied"
+}
+
+revert_login() {
+  for f in "${PLYMOUTH_FILES[@]}"; do
+    if [[ -f $ROOT/plymouth/$f ]]; then
+      copy_asset "$ROOT/plymouth/$f" "$PLYMOUTH_DIR/$f"
+    fi
+  done
+  for f in "${SDDM_FILES[@]}"; do
+    if [[ -f $ROOT/sddm/$f ]]; then
+      copy_asset "$ROOT/sddm/$f" "$SDDM_DIR/$f"
+    fi
+  done
+  echo "login: originals restored"
+}
+
+revert_limine() {
+  if [[ -f $ROOT/limine.conf.bak ]]; then
+    cp "$ROOT/limine.conf.bak" "$LIMINE" || fail "limine: restore failed"
+    echo "bootloader: original limine.conf restored"
+  else
+    echo "bootloader: no backup to restore"
+  fi
+}
+
+case "$action" in
+apply)
+  apply_login
+  apply_limine
+  ;;
+revert)
+  revert_login
+  revert_limine
+  ;;
+*)
+  fail "unknown action: $action"
+  ;;
+esac
