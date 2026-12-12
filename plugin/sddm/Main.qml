@@ -132,7 +132,7 @@ Rectangle {
     anchors.leftMargin: 38
     anchors.top: parent.top
     anchors.topMargin: 30
-    text: "ARCH LINUX // NEON HUD"
+    text: "ARCH LINUX"
     color: "#00e5ff"
     font.family: "JetBrainsMono Nerd Font"
     font.pixelSize: 11
@@ -328,7 +328,7 @@ Rectangle {
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
     anchors.bottomMargin: 28
-    text: "NEON GRID · SECURE SESSION"
+    text: "SECURE SESSION · ARCH LINUX"
     color: "#00e5ff"
     font.family: "JetBrainsMono Nerd Font"
     font.pixelSize: 9
