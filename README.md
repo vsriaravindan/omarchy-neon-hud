@@ -173,13 +173,22 @@ folder/home/places icons (ImageMagick `-modulate 100,112,190`).
 
 ![Neon login screen](docs/login.png)
 
-- **Limine**: the grid wallpaper is copied to the ESP, help text is hidden, the
-  terminal panel is a translucent near-black card, and the palette/branding are
-  neon. Boot entries are never modified.
-- **Plymouth**: grid backdrop, wordmark and an `INITIALIZING` line; the
+The Limine backdrop (the menu is drawn over it as a translucent card):
+
+![Limine backdrop](docs/limine.png)
+
+- **Limine**: an `ARCH LINUX` HUD wallpaper is copied to the ESP, help text is
+  hidden, the menu panel is a translucent near-black card, the menu font is
+  doubled for a console-like selector, and the palette is neon. Boot entries are
+  never modified. Limine renders static images only — it has no animation
+  engine — so the motion lives in the splash and the login.
+- **Plymouth**: `ARCH LINUX` wordmark and a large animated `INITIALIZING`
+  readout that appears once the passphrase is accepted: a scan line sweeps the
+  panel, the wordmark breathes, and the neon progress bar advances. The
   passphrase dialog is the same one Omarchy uses, recoloured cyan.
-- **SDDM**: a dedicated `neon-hud` greeter with the HUD frame, clock, wordmark
-  and a cyan passphrase field.
+- **SDDM**: a dedicated `neon-hud` greeter with `ARCH LINUX` branding, a
+  rotating ticked HUD ring, a sweeping scan line, a breathing wordmark, the HUD
+  frame, clock and a cyan passphrase field.
 
 All three are written to disk and appear at the next logout/reboot.
 

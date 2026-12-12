@@ -12,9 +12,13 @@ logo.image = Image("logo.png");
 logo.sprite = Sprite(logo.image);
 logo.sprite.SetOpacity(1);
 
-title.image = Image.Text("INITIALIZING", 0.0, 0.898, 1.0);
-title.sprite = Sprite(title.image);
-title.sprite.SetOpacity(0);
+initializing.image = Image("initializing.png");
+initializing.sprite = Sprite(initializing.image);
+initializing.sprite.SetOpacity(0);
+
+scan.image = Image("scanline.png");
+scan.sprite = Sprite(scan.image);
+scan.sprite.SetOpacity(0);
 
 # Use these to adjust the progress bar timing
 global.fake_progress_limit = 0.7;  # Target percentage for fake progress (0.0 to 1.0)
@@ -28,6 +32,7 @@ global.fake_progress_active = 0;
 global.fake_progress_start_time = 0.0;  # Track when fake progress started
 global.password_shown = 0;  # Track if password dialog has been shown
 global.max_progress = 0.0;  # Track the maximum progress reached to prevent backwards movement
+global.initializing_visible = 0;  # 1 while the INITIALIZING block is on screen
 
 # Window size the sprites were last laid out for
 global.layout_width = 0;
@@ -42,6 +47,21 @@ fun refresh_callback() {
   }
 
   global.animation_frame++;
+
+  # While INITIALIZING is up: a scan line sweeps the panel and the wordmark
+  # breathes. Both are pure sprite moves, so they cost nothing at 50 fps.
+  if (global.initializing_visible == 1) {
+    phase = (global.animation_frame % 140) / 140.0;
+    sweep_y = Math.Int(global.layout_height * 0.30 + phase * global.layout_height * 0.34);
+    scan.sprite.SetPosition(Math.Int(global.layout_width / 2 - scan.image.GetWidth() / 2), sweep_y, 5);
+    edge = phase;
+    if (edge > 0.5) edge = 1.0 - edge;
+    scan.sprite.SetOpacity(0.10 + edge * 0.55);
+
+    pulse = (global.animation_frame % 90) / 90.0;
+    if (pulse > 0.5) pulse = 1.0 - pulse;
+    logo.sprite.SetOpacity(0.80 + pulse * 0.20);
+  }
 
   # Animate fake progress to limit over time with easing
   if (global.fake_progress_active == 1) {
@@ -145,7 +165,9 @@ fun position_bullet(index) {
 
 fun display_normal_callback() {
   hide_password_dialog();
-  title.sprite.SetOpacity(1);
+  initializing.sprite.SetOpacity(1);
+  scan.sprite.SetOpacity(0.35);
+  global.initializing_visible = 1;
 
   # Get current mode
   mode = Plymouth.GetMode();
@@ -159,7 +181,9 @@ fun display_normal_callback() {
 
 fun display_password_callback(prompt, bullets) {
   global.password_shown = 1;  # Mark that password dialog has been shown
-  title.sprite.SetOpacity(0);
+  initializing.sprite.SetOpacity(0);
+  scan.sprite.SetOpacity(0);
+  global.initializing_visible = 0;
 
   # Stop fake progress when password dialog appears
   stop_fake_progress();
@@ -232,13 +256,16 @@ fun layout() {
   background.sprite.SetPosition(0, 0, -100);
 
   logo.sprite.SetX(global.layout_width / 2 - logo.image.GetWidth() / 2);
-  logo.sprite.SetY(Math.Int(global.layout_height * 0.30));
+  logo.sprite.SetY(Math.Int(global.layout_height * 0.17));
 
-  title.sprite.SetX(global.layout_width / 2 - title.image.GetWidth() / 2);
-  title.sprite.SetY(logo.sprite.GetY() + logo.image.GetHeight() + 34);
+  initializing.sprite.SetX(global.layout_width / 2 - initializing.image.GetWidth() / 2);
+  initializing.sprite.SetY(Math.Int(global.layout_height * 0.40));
+
+  scan.sprite.SetPosition(Math.Int(global.layout_width / 2 - scan.image.GetWidth() / 2),
+                          Math.Int(global.layout_height * 0.34), 5);
 
   entry.x = global.layout_width / 2 - entry.image.GetWidth() / 2;
-  entry.y = title.sprite.GetY() + title.image.GetHeight() + 44;
+  entry.y = Math.Int(global.layout_height * 0.54);
   entry.sprite.SetPosition(entry.x, entry.y, 10001);
 
   lock.x = entry.x - lock.width - 15;

@@ -19,6 +19,11 @@ bg=${3:?missing background hex}
 text=${4:?missing foreground hex}
 
 ROOT=/var/lib/neon-hud
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PLYMOUTH_THEME_DIR=/usr/share/plymouth/themes/neon-hud
+SDDM_THEME_DIR=/usr/share/sddm/themes/neon-hud
+SDDM_DROPIN=/etc/sddm.conf.d/zz-neon-hud.conf
+PLYMOUTHD_CONF=/etc/plymouth/plymouthd.conf
 OMARCHY=${OMARCHY_PATH:-/usr/share/omarchy}
 PLYMOUTH_DIR=/usr/share/plymouth/themes/omarchy
 SDDM_DIR=/usr/share/sddm/themes/omarchy
@@ -54,50 +59,45 @@ rgb_component() { # $1 = hex byte
   awk -v n="$((16#$1))" 'BEGIN { printf "%.3f", n / 255 }'
 }
 
+restore_legacy_theme_files() {
+  # Earlier versions of this plugin restaged Omarchy's packaged themes in
+  # place. Put those originals back so the packaged themes are pristine again
+  # and only our own theme directories carry the neon look.
+  local f
+  for f in "$ROOT"/plymouth/*; do
+    [[ -f $f ]] || continue
+    cp -p "$f" "/usr/share/plymouth/themes/omarchy/$(basename "$f")" 2>/dev/null || true
+  done
+  for f in "$ROOT"/sddm/*; do
+    [[ -f $f ]] || continue
+    cp -p "$f" "/usr/share/sddm/themes/omarchy/$(basename "$f")" 2>/dev/null || true
+  done
+}
+
+rebuild_initramfs() {
+  local log=$1
+  # The splash lives inside the UKI, so the image has to be rebuilt for a
+  # theme change to be visible at boot.
+  if ! limine-mkinitcpio >"$log" 2>&1; then
+    fail "initramfs rebuild failed; see $log"
+  fi
+}
+
 apply_login() {
-  mkdir -p "$ROOT/plymouth" "$ROOT/sddm" || fail "cannot create $ROOT"
+  mkdir -p "$ROOT"
+  [[ -f $ROOT/plymouthd.conf ]] || cp -p "$PLYMOUTHD_CONF" "$ROOT/plymouthd.conf" || fail "cannot back up plymouthd.conf"
+  restore_legacy_theme_files
 
-  # Snapshot the live files once, before anything is overwritten.
-  for f in "${PLYMOUTH_FILES[@]}"; do backup_file "$PLYMOUTH_DIR/$f" "$ROOT/plymouth"; done
-  for f in "${SDDM_FILES[@]}"; do backup_file "$SDDM_DIR/$f" "$ROOT/sddm"; done
+  rm -rf "$PLYMOUTH_THEME_DIR" "$SDDM_THEME_DIR"
+  cp -a "$SCRIPT_DIR/plymouth" "$PLYMOUTH_THEME_DIR" || fail "cannot install the Plymouth theme"
+  cp -a "$SCRIPT_DIR/sddm" "$SDDM_THEME_DIR" || fail "cannot install the SDDM theme"
+  chmod -R a+rX "$PLYMOUTH_THEME_DIR" "$SDDM_THEME_DIR"
 
-  # ---- Plymouth splash
-  for f in "${PLYMOUTH_FILES[@]}"; do
-    [[ $f == "logos/oma.png" ]] && continue
-    copy_asset "$OMARCHY/default/plymouth/$f" "$PLYMOUTH_DIR/$f" || fail "plymouth: cannot stage $f"
-  done
-  copy_asset "$theme_dir/unlock.png" "$PLYMOUTH_DIR/logo.png" || fail "plymouth: cannot install logo"
+  printf '[Daemon]\nTheme=neon-hud\n' >"$PLYMOUTHD_CONF" || fail "cannot select the Plymouth theme"
+  printf '[Theme]\nCurrent=neon-hud\n' >"$SDDM_DROPIN" || fail "cannot select the SDDM theme"
 
-  local r g b
-  r=$(rgb_component "${bg:0:2}"); g=$(rgb_component "${bg:2:2}"); b=$(rgb_component "${bg:4:2}")
-  sed -i \
-    -e "s/^Window.SetBackgroundTopColor.*/Window.SetBackgroundTopColor($r, $g, $b);/" \
-    -e "s/^Window.SetBackgroundBottomColor.*/Window.SetBackgroundBottomColor($r, $g, $b);/" \
-    "$PLYMOUTH_DIR/omarchy.script" || fail "plymouth: cannot patch colors"
-
-  for f in bullet.png entry.png lock.png progress_bar.png; do
-    recolor "$PLYMOUTH_DIR/$f" "$text"
-  done
-
-  # ---- SDDM greeter
-  for f in "${SDDM_FILES[@]}"; do
-    copy_asset "$OMARCHY/default/sddm/omarchy/$f" "$SDDM_DIR/$f" || fail "sddm: cannot stage $f"
-  done
-  copy_asset "$theme_dir/unlock.png" "$SDDM_DIR/logo.png" || fail "sddm: cannot install logo"
-
-  sed -i \
-    -e "s/#1a1b26/#$bg/g" \
-    -e "s/#ffffff/#$text/g" \
-    "$SDDM_DIR/Main.qml" || fail "sddm: cannot patch Main.qml"
-
-  for f in bullet.png entry.png lock.png; do
-    recolor "$SDDM_DIR/$f" "$text"
-  done
-  for f in entry lock; do
-    recolor "$SDDM_DIR/$f-failed.png" "$FAILED_ACCENT"
-  done
-
-  echo "login: Plymouth + SDDM restaged"
+  rebuild_initramfs "$ROOT/initramfs-apply.log"
+  echo "login: neon SDDM greeter + Plymouth INITIALIZING splash installed"
 }
 
 apply_limine() {
@@ -105,62 +105,94 @@ apply_limine() {
   mkdir -p "$ROOT"
   [[ -f $ROOT/limine.conf.bak ]] || cp -p "$LIMINE" "$ROOT/limine.conf.bak" || fail "limine: backup failed"
 
+  # Limine reads wallpapers from the ESP it lives on, so the artwork has to be
+  # copied next to limine.conf.
+  local wallpaper_src="$SCRIPT_DIR/limine/boot-wallpaper.png"
+  if [[ -f $wallpaper_src ]]; then
+    cp "$wallpaper_src" /boot/neon-boot.png || fail "limine: cannot install wallpaper"
+  fi
+
   local work newfile
   work=$(mktemp /tmp/neon-limine.XXXXXX) || fail "limine: mktemp failed"
   newfile=$(mktemp /tmp/neon-limine-new.XXXXXX) || fail "limine: mktemp failed"
-  trap 'rm -f "$work" "$newfile"' RETURN
   cat "$LIMINE" >"$work"
 
+  # Replace our theme keys wherever they are, then append the authoritative
+  # block just before the first entry, so our values are the last globals read
+  # and the boot entries themselves stay byte-for-byte untouched.
   awk '
     BEGIN {
-      n = split("interface_branding:NEON HUD\n" \
+      n = split("interface_branding:\n" \
                 "interface_branding_color:00e5ff\n" \
+                "interface_help_hidden:yes\n" \
                 "interface_help_color:00e5ff\n" \
                 "interface_help_color_bright:00e5ff\n" \
-                "term_background:05070f\n" \
+                "hash_mismatch_panic:no\n" \
+                "wallpaper:boot():/neon-boot.png\n" \
+                "wallpaper_style:stretched\n" \
                 "backdrop:05070f\n" \
+                "term_background:99050f14\n" \
+                "term_palette:0b1224;ff3b5c;2cf2a0;ffd166;3f7bff;ff2bd6;00e5ff;d6e9ff\n" \
+                "term_palette_bright:41577a;ff6b81;7dffc4;ffe29a;7aa7ff;ff7ae4;8df9ff;eaf6ff\n" \
                 "term_foreground:d6e9ff\n" \
                 "term_foreground_bright:ffffff\n" \
                 "term_background_bright:0b1224\n" \
-                "term_palette:0b1224;ff3b5c;2cf2a0;ffd166;3f7bff;ff2bd6;00e5ff;d6e9ff\n" \
-                "term_palette_bright:41577a;ff6b81;7dffc4;ffe29a;7aa7ff;ff7ae4;8df9ff;eaf6ff\n",
-                lines, "\n")
+                "term_margin:64\n" \
+                "term_font_scale:2x2\n" \
+                "term_margin_gradient:4\n" \
+                "terse:yes\n",
+                block, "\n")
       for (i = 1; i <= n; i++) {
-        if (lines[i] == "") continue
-        split(lines[i], kv, ":")
-        wanted[kv[1]] = substr(lines[i], length(kv[1]) + 2)
+        if (block[i] == "") continue
+        key = substr(block[i], 1, index(block[i], ":") - 1)
+        owned[key] = 1
+        out[i] = block[i]
       }
     }
-    {
-      if (match($0, /^[A-Za-z_][A-Za-z0-9_]*:/)) {
-        key = substr($0, 1, RLENGTH - 1)
-        if (key in wanted) { print key ":" wanted[key]; seen[key] = 1; next }
-      }
-      print
-    }
+    { lines[NR] = $0 }
     END {
-      missing = 0
-      for (k in wanted) if (!(k in seen)) { print "missing limine key: " k > "/dev/stderr"; missing = 1 }
-      if (missing) exit 3
+      split_at = NR + 1
+      for (i = 1; i <= NR; i++) {
+        if (lines[i] ~ /^[[:space:]]*[\/+]/) { split_at = i; break }
+      }
+      for (i = 1; i < split_at; i++) {
+        line = lines[i]
+        if (index(line, ":") > 0) {
+          key = substr(line, 1, index(line, ":") - 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+          if (key in owned) continue
+        }
+        print line
+      }
+      for (i = 1; i <= n; i++) if (out[i] != "") print out[i]
+      for (i = split_at; i <= NR; i++) print lines[i]
     }
-  ' "$work" >"$newfile" || { echo "bootloader: limine.conf did not match expected keys, left untouched" >&2; return 1; }
+  ' "$work" >"$newfile" || { rm -f "$work" "$newfile"; fail "limine: transform failed"; }
 
-  cp "$newfile" "$LIMINE" || fail "limine: write failed"
-  echo "bootloader: Limine palette applied"
+  if ! grep -q '^wallpaper:boot():/neon-boot.png' "$newfile"; then
+    rm -f "$work" "$newfile"
+    fail "limine: themed block did not land; config left untouched"
+  fi
+
+  cp "$newfile" "$LIMINE" || { rm -f "$work" "$newfile"; fail "limine: write failed"; }
+  rm -f "$work" "$newfile"
+  echo "bootloader: Limine palette + wallpaper applied"
 }
 
 revert_login() {
-  for f in "${PLYMOUTH_FILES[@]}"; do
-    if [[ -f $ROOT/plymouth/$f ]]; then
-      copy_asset "$ROOT/plymouth/$f" "$PLYMOUTH_DIR/$f"
-    fi
-  done
-  for f in "${SDDM_FILES[@]}"; do
-    if [[ -f $ROOT/sddm/$f ]]; then
-      copy_asset "$ROOT/sddm/$f" "$SDDM_DIR/$f"
-    fi
-  done
-  echo "login: originals restored"
+  restore_legacy_theme_files
+
+  if [[ -f $ROOT/plymouthd.conf ]]; then
+    cp -p "$ROOT/plymouthd.conf" "$PLYMOUTHD_CONF" || fail "cannot restore plymouthd.conf"
+  else
+    printf '[Daemon]\nTheme=omarchy\n' >"$PLYMOUTHD_CONF"
+  fi
+
+  rm -f "$SDDM_DROPIN"
+  rm -rf "$PLYMOUTH_THEME_DIR" "$SDDM_THEME_DIR"
+
+  rebuild_initramfs "$ROOT/initramfs-revert.log"
+  echo "login: stock SDDM greeter and Plymouth splash restored"
 }
 
 revert_limine() {
@@ -170,6 +202,7 @@ revert_limine() {
   else
     echo "bootloader: no backup to restore"
   fi
+  rm -f /boot/neon-boot.png
 }
 
 case "$action" in

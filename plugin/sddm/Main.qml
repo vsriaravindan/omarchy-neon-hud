@@ -132,7 +132,7 @@ Rectangle {
     anchors.leftMargin: 38
     anchors.top: parent.top
     anchors.topMargin: 30
-    text: "SRI // NEON HUD"
+    text: "ARCH LINUX // NEON HUD"
     color: "#00e5ff"
     font.family: "JetBrainsMono Nerd Font"
     font.pixelSize: 11
@@ -153,6 +153,45 @@ Rectangle {
     opacity: 0.8
   }
 
+  Image {
+    id: hudRing
+    source: "ring.png"
+    width: Math.min(root.width * 0.52, 520)
+    height: width
+    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.verticalCenter: parent.verticalCenter
+    anchors.verticalCenterOffset: -46
+    opacity: 0.14
+    smooth: true
+
+    RotationAnimation on rotation {
+      from: 0
+      to: 360
+      duration: 26000
+      loops: Animation.Infinite
+      running: true
+    }
+  }
+
+  Image {
+    id: sweep
+    source: "scanline.png"
+    width: root.width * 0.62
+    height: 2
+    anchors.horizontalCenter: parent.horizontalCenter
+    y: root.height * 0.16
+    opacity: 0.22
+
+    NumberAnimation on y {
+      from: root.height * 0.12
+      to: root.height * 0.86
+      duration: 4200
+      loops: Animation.Infinite
+      running: true
+      easing.type: Easing.InOutSine
+    }
+  }
+
   // ---------------------------------------------------------------- centre
   Column {
     id: centre
@@ -171,6 +210,14 @@ Rectangle {
         width: Math.min(sourceSize.width, centre.width)
         height: sourceSize.width > 0 ? Math.round(width * sourceSize.height / sourceSize.width) : 0
         fillMode: Image.PreserveAspectFit
+
+        SequentialAnimation on opacity {
+          loops: Animation.Infinite
+          running: true
+
+          NumberAnimation { from: 0.86; to: 1.0; duration: 1600; easing.type: Easing.InOutSine }
+          NumberAnimation { from: 1.0; to: 0.86; duration: 1600; easing.type: Easing.InOutSine }
+        }
       }
     }
 
