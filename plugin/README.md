@@ -55,9 +55,9 @@ omarchy-shell sri.hud mode        # cached state JSON
 |---|---|---|
 | Shell + terminal + btop etc. | `omarchy theme set neon-hud` | previous theme name from the snapshot |
 | GTK apps, incl. the file manager | full HUD skin: `gtk/gtk.css` + textures, square geometry, scanline/grid backdrop, corner brackets, small-caps monospace labels, cyan selection glow; `Adwaita-dark`; icon theme `Neon-HUD` (cyan folders derived from Yaru-dark) | CSS/textures removed, previous CSS restored, previous gsettings values |
-| Login (SDDM) | greeter restaged from the packaged theme with `#05070f` background, neon recolored entry/lock/bullets and the neon wordmark `unlock.png` | original files restored from `/var/lib/neon-hud/sddm/` |
-| Boot splash (Plymouth) | same palette recolour of the packaged splash + logo | original files from `/var/lib/neon-hud/plymouth/` |
-| Bootloader (Limine) | `/boot/limine.conf` palette + branding (`NEON HUD`) | `/var/lib/neon-hud/limine.conf.bak` |
+| Login (SDDM) | own `neon-hud` greeter: grid backdrop, HUD frame, clock, wordmark, cyan field; selected by `/etc/sddm.conf.d/zz-neon-hud.conf` | drop-in and theme directory removed |
+| Boot splash (Plymouth) | own `neon-hud` theme: grid backdrop, wordmark, `INITIALIZING` readout, recoloured passphrase dialog; UKI rebuilt with `limine-mkinitcpio` | `plymouthd.conf` restored, theme removed, UKI rebuilt |
+| Bootloader (Limine) | `/boot/limine.conf` palette + branding + wallpaper on the ESP, help text hidden, translucent panel | `/var/lib/neon-hud/limine.conf.bak`, wallpaper removed |
 
 ### The file manager skin
 
@@ -98,7 +98,8 @@ control so neon mode can be switched back on from the UI.
 
 Only the login and bootloader rows need root, and they run as **one** root
 transaction (`neon-root`) behind a single password dialog
-(`~/.local/bin/sudo-dsh`). Type the password — or, because this machine's sudo
+(`~/.local/bin/sudo-dsh`). That transaction also rebuilds the unified kernel
+image, because the Plymouth theme lives inside the initramfs. Type the password — or, because this machine's sudo
 PAM stack tries the fingerprint reader first, just touch the sensor — then hit
 OK.
 
@@ -153,6 +154,8 @@ HudBackdrop.qml   scan grid + corner brackets (Canvas)
 hud-telemetry     JSON collector
 neon-mode         whole-stack on/off engine (user level)
 neon-root         single privileged transaction (login + bootloader)
+sddm/             neon SDDM greeter (QML + assets)
+plymouth/         neon Plymouth theme (script + assets)
 i18n/en.json      strings
 ```
 

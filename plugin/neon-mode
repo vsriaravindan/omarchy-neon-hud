@@ -78,9 +78,10 @@ run_root() {
 }
 
 login_theme() {
-  local installed=/usr/share/sddm/themes/omarchy/logo.png dir
-  dir=$(theme_dir)
-  if [[ -r $installed && -f $dir/unlock.png ]] && cmp -s "$installed" "$dir/unlock.png" 2>/dev/null; then
+  # Neon mode owns its greeter through a dedicated drop-in and Plymouth theme;
+  # checking those is exact, unlike comparing logo bytes.
+  if [[ -f /etc/sddm.conf.d/zz-neon-hud.conf ]] \
+    || grep -qs '^Theme=neon-hud$' /etc/plymouth/plymouthd.conf 2>/dev/null; then
     printf '%s' "$THEME_SLUG"
     return 0
   fi
