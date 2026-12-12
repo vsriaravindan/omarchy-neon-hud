@@ -1,0 +1,7 @@
+[SddmGreeterTheme]
+Name=Neon HUD
+Description=Neon HUD login: grid backdrop, HUD frame and wordmark
+Author=sri
+Type=sddm-theme
+Version=1.0
+QtVersion=6
